@@ -171,6 +171,13 @@ var ENVIRONMENT_IS_SHELL = !ENVIRONMENT_IS_WEB && !ENVIRONMENT_IS_NODE && !ENVIR
     } catch (e) {
       b = null;
     }
+    if (b && !partSizeOK(n,b.size)) {
+      D.have.delete(n);
+      D.blobs.delete(n);
+      await D.c.delete(F.base + n).catch(() => {});
+      b = null;
+      F.rejectedCacheParts++;
+    }
     if (b) {
       if (D.blobs.size > 256) D.blobs.clear();
       D.blobs.set(n, b);
@@ -191,25 +198,76 @@ var ENVIRONMENT_IS_SHELL = !ENVIRONMENT_IS_WEB && !ENVIRONMENT_IS_NODE && !ENVIR
       F.busy--;
     }
   };
-  const fetchNet = async (id, part, from, to) => {
-    if (E) {
-      const b = E.part(name(id, part));
-      if (!b) throw new Error(`missing embedded part ${name(id, part)}`);
-      return {
-        status: from == null ? 200 : 206,
-        buf: new Uint8Array(await (from == null ? b : b.slice(from, to)).arrayBuffer())
+  const expectedPartBytes = Module.uewPartSizes || {};
+  const partSizeOK = (n, len) => expectedPartBytes[n] == null ? len > 0 : expectedPartBytes[n] === len;
+  const recovered = new Map(), wholePending = new Map(), forceWhole = new Set();
+  F.rejectedCacheParts = 0;
+  F.rangeFallbacks = 0;
+  const saveBlob = (n, blob) => {
+    recovered.delete(n);
+    recovered.set(n,blob);
+    if (recovered.size > 4) recovered.delete(recovered.keys().next().value);
+  };
+  const wholePart = async (n, fresh) => {
+    const cached = recovered.get(n);
+    if (cached) return cached;
+    if (wholePending.has(n)) return wholePending.get(n);
+    const p = (async () => {
+      const fetchFull = async bust => {
+        const address = F.base + n + (bust ? "?bbr2-asset=2" : "");
+        const r = await fetch(address, bust ? {cache:"reload"} : {});
+        if (r.status !== 200) throw new Error("HTTP " + r.status + " for " + F.base + n);
+        const blob = await r.blob();
+        if (!partSizeOK(n,blob.size)) throw new Error("Incomplete asset chunk " + n + " (" + blob.size + " bytes)");
+        return blob;
       };
-    }
-    const r = await fetch(url(id, part), from == null ? {} : {
-      headers: {
-        Range: `bytes=${from}-${to - 1}`
+      let blob;
+      if (fresh) blob = await fetchFull(true);
+      else {
+        try { blob = await fetchFull(false); }
+        catch (e) { blob = await fetchFull(true); }
       }
-    });
-    if (!r.ok) throw new Error(`HTTP ${r.status} for ${url(id, part)}`);
-    return {
-      status: r.status,
-      buf: new Uint8Array(await r.arrayBuffer())
-    };
+      saveBlob(n,blob);
+      return blob;
+    })();
+    wholePending.set(n,p);
+    try { return await p; }
+    finally { wholePending.delete(n); }
+  };
+  const sliced = async (blob, from, to) => {
+    if (from != null && (from < 0 || to <= from || to > blob.size)) throw new Error("Invalid asset byte range");
+    return {status:from == null ? 200 : 206,buf:new Uint8Array(await (from == null ? blob : blob.slice(from,to)).arrayBuffer())};
+  };
+  const fetchNet = async (id, part, from, to) => {
+    const n = name(id,part);
+    if (E) {
+      const b = E.part(n);
+      if (!b) throw new Error("Missing embedded part " + n);
+      return {status:from == null ? 200 : 206,buf:new Uint8Array(await (from == null ? b : b.slice(from,to)).arrayBuffer())};
+    }
+    const cached = recovered.get(n);
+    if (cached) return sliced(cached,from,to);
+    if (from == null || forceWhole.has(n)) return sliced(await wholePart(n,forceWhole.has(n)),from,to);
+    try {
+      const r = await fetch(url(id,part),{headers:{Range:"bytes="+from+"-"+(to-1)}});
+      if (r.status === 206) {
+        const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(r.headers.get("Content-Range") || "");
+        const buf = new Uint8Array(await r.arrayBuffer());
+        if (range && +range[1] === from && +range[2] === to-1 && partSizeOK(n,+range[3]) && buf.length === to-from) return {status:206,buf};
+      } else if (r.status === 200) {
+        const blob = await r.blob();
+        if (partSizeOK(n,blob.size)) {
+          saveBlob(n,blob);
+          return sliced(blob,from,to);
+        }
+      }
+    } catch (e) {}
+    if (!forceWhole.has(n)) {
+      F.rangeFallbacks++;
+      console.warn("[files] Invalid range reply for " + F.base + n + "; fetching full chunk.");
+    }
+    forceWhole.add(n);
+    return sliced(await wholePart(n,true),from,to);
   };
   // where each block of a file sits: raw files are plain slices, deflated ones follow the size list in the index
   const layout = f => {
@@ -558,10 +616,9 @@ var ENVIRONMENT_IS_SHELL = !ENVIRONMENT_IS_WEB && !ENVIRONMENT_IS_NODE && !ENVIR
         if (D.have.has(n)) continue;
         while (F.busy > 1 && !D.pre) await sleep(150);
         try {
-          const r = await fetch(F.base + n);
-          if (!r.ok) continue;
-          const len = +(r.headers.get("Content-Length") || 0);
-          await D.c.put(F.base + n, r);
+          const blob = await wholePart(n,forceWhole.has(n));
+          const len = blob.size;
+          await D.c.put(F.base + n, new Response(blob));
           D.have.add(n);
           D.done++;
           D.bytes += len;
