@@ -68,11 +68,13 @@
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mountLoader, { once: true });
     else mountLoader();
     var gone = false, previousFrames = 0, previousDraws = 0, sceneSamples = 0;
-    var state = { loaded: 0, total: 0, phase: "preparing", error: null };
+    var state = { loaded: 0, total: 0, assetBytes: 0, assetTotal: 0, phase: "preparing", error: null };
     window.PortLoader = {
       state: state,
       codeTotal: function (n) { state.total = n; state.phase = "downloading"; },
       codeProgress: function (n) { state.loaded = n; },
+      assetTotal: function (n) { state.assetTotal = n; },
+      assetProgress: function (n) { state.assetBytes += n; },
       setStatus: function (message) {
         if (/Compiling/i.test(message)) state.phase = "compiling";
         if (/^Failed to load:/i.test(message)) this.fail(message);
@@ -98,25 +100,19 @@
         previousFrames = frames; previousDraws = draws;
       }
       if (frames > 60 && sceneSamples >= 3) {
+        var done = mb(state.loaded + state.assetBytes);
+        txt.textContent = "Ready · " + done + " / " + done + " MB (100%)";
         fill.style.width = "100%";
         window.dispatchEvent(new Event("game-ready"));
         gone = true; el.style.opacity = "0";
         setTimeout(function () { el.remove(); }, 900);
         return;
       }
-      if (state.total && state.loaded < state.total) {
-        var pc = Math.min(100, state.loaded / state.total * 100);
-        txt.textContent = "Downloading game code… " + mb(state.loaded) + " / " + mb(state.total) + " MB (" + pc.toFixed(0) + "%)";
-        fill.style.width = pc + "%";
-      } else if (state.phase === "compiling") {
-        txt.textContent = "Preparing game…"; fill.style.width = "100%";
-      } else {
-        var disk = M && M.uewFiles && M.uewFiles.disk;
-        txt.textContent = frames > 0 ? "Starting the game…" : "Loading game data…";
-        if (disk && disk.total && disk.done < disk.total) {
-          txt.textContent = "Loading game data…";
-          fill.style.width = Math.max(0, Math.min(100, disk.done / disk.total * 100)) + "%";
-        } else fill.style.width = frames > 0 ? "100%" : "0%";
-      }
+      var total = state.total + state.assetTotal;
+      var loaded = Math.min(total, state.loaded + state.assetBytes);
+      var percent = total ? Math.min(99, Math.floor(loaded / total * 100)) : 0;
+      var label = loaded >= total && total ? "Starting game…" : "Loading game…";
+      txt.textContent = label + " " + mb(loaded) + " / " + mb(total) + " MB (" + percent + "%)";
+      fill.style.width = percent + "%";
     }, 150);
   })();

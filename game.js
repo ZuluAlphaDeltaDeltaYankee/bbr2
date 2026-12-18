@@ -123,6 +123,15 @@ var ENVIRONMENT_IS_SHELL = !ENVIRONMENT_IS_WEB && !ENVIRONMENT_IS_NODE && !ENVIR
   };
   const put = (k, buf) => {
     if (F.cache.has(k)) return;
+    const weights = Module.uewStartupWeights;
+    const bytes = weights?.[k];
+    if (bytes) {
+      const id = Math.floor(k / 1048576), b = k % 1048576;
+      if (buf.byteLength === Math.min(BLOCK,F.files[id].size - b * BLOCK)) {
+        delete weights[k];
+        window.PortLoader?.assetProgress(bytes);
+      }
+    }
     F.cache.set(k, buf);
     F.cacheBytes += buf.byteLength;
     while (F.cacheBytes > F.cacheMax) {
