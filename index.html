@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beach Buggy Racing 2</title>
+<link rel="icon" href="favicon.ico">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: absolute; inset: 0; margin: auto; max-width: 100%; max-height: 100%; aspect-ratio: 1280 / 720;
+           width: 100%; height: auto; outline: none; }
+  @media (min-aspect-ratio: 1280 / 720) { canvas { width: auto; height: 100%; } }
+  #fps { position:fixed; top:0; left:0; z-index:2; display:none; pointer-events:none;
+         color:#fff; background:transparent; font:500 12px/1.35 ui-monospace,monospace; }
+  #loading-screen { font-family:system-ui,sans-serif; }
+  #status { position:fixed; left:50%; bottom:28px; transform:translateX(-50%); z-index:11;
+            max-width:min(520px,90vw); color:#fff; text-align:center; font:14px system-ui,sans-serif; }
+  #status:empty { display:none; }
+</style>
+</head>
+<body>
+<canvas id="canvas" width="1280" height="720" tabindex="0"></canvas>
+
+<div id="status" role="alert"></div>
+<script src="loader.js?v=bbr2-visual-1"></script>
+<div id="fps"></div>
+<script>
+  // frame counter: Ctrl+Shift+F toggles it (remembered), ?fps=1 or ?fps=0 in the address overrides
+  (() => {
+    const el = document.getElementById("fps");
+    let on = true;
+    try { const v = localStorage.getItem("uewFps"); if (v !== null) on = v === "1"; } catch (e) {}
+    const q = new URLSearchParams(location.search).get("fps");
+    if (q !== null) on = q !== "0";
+    const show = () => { el.style.display = on ? "block" : "none"; };
+    show();
+    addEventListener("keydown", e => {
+      if (e.ctrlKey && e.shiftKey && e.code === "KeyF") {
+        on = !on; show();
+        try { localStorage.setItem("uewFps", on ? "1" : "0"); } catch (err) {}
+        e.preventDefault(); e.stopImmediatePropagation();
+      }
+    }, true);
+    let last = performance.now(), frames = 0;
+    const tick = now => {
+      const n = (window.Module && Module.uewPresents) || 0;
+      if (now - last >= 500) {
+        const fps = (n - frames) * 1000 / (now - last);
+        if (on && n) el.textContent = Math.round(fps) + " FPS";
+        frames = n; last = now;
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  })();
+</script>
+<script>
+  const status = document.getElementById("status");
+  const quality = new URLSearchParams(location.search).get("quality");
+  const renderHeight = quality === "720p" ? 720 : quality === "900p" ? 900 : quality === "1080p" ? 1080 : 900;
+  const canvas = document.getElementById("canvas");
+  canvas.width = Math.round(renderHeight * 16 / 9);
+  canvas.height = renderHeight;
+  const fail = message => {
+    if (window.PortLoader && document.getElementById("loading-screen")) window.PortLoader.fail(message);
+    else status.textContent = message;
+  };
+  const parts = ["game.wasm.0", "game.wasm.1", "game.wasm.2", "game.wasm.3", "game.wasm.4"];
+  window.PortLoader?.codeTotal(93159954);
+  var Module = {
+    canvas: document.getElementById("canvas"),
+    arguments: ["--image", "/image.bin", "--root", "/game", "--save", "/save/Game_x64", "--exe", "Game_x64.exe"].concat(new URLSearchParams(location.search).getAll("arg")),
+    uewSave: "/save/Game_x64",
+    uewSeed: {},
+    uewTiers: {},
+    uewAsyncShaders: false,
+    uewDebugPanel: false,
+    uewNetPlaceholders: false,
+    uewCacheMB: 320,
+    uewGpuMB: 1536,
+    print: t => console.log(t),
+    printErr: t => console.log(t),
+    setStatus: t => { if (t) window.PortLoader?.setStatus(t); },
+    onRuntimeInitialized: () => { window.PortLoader?.starting(); },
+  };
+  if (parts.length) {
+    // the parts download together and are fed in order to a streaming compile, which runs while they arrive
+    Module.instantiateWasm = (imports, done) => {
+      let got = 0;
+      const res = parts.map(u => fetch(u).then(response => ({response}), error => ({error})));
+      const body = new ReadableStream({
+        async start(ctl) {
+          for (let i = 0; i < res.length; i++) {
+            const {response:r,error} = await res[i];
+            if (error) throw error;
+            if (!r.ok) throw new Error(`HTTP ${r.status} for ${parts[i]}`);
+            const rd = r.body.getReader();
+            for (;;) {
+              const { done: end, value } = await rd.read();
+              if (end) break;
+              got += value.length;
+              window.PortLoader?.codeProgress(got);
+              ctl.enqueue(value);
+            }
+          }
+          window.PortLoader?.setStatus("Compiling…");
+          ctl.close();
+        }
+      });
+      WebAssembly.instantiateStreaming(new Response(body, { headers: { "Content-Type": "application/wasm" } }), imports)
+        .then(r => done(r.instance, r.module))
+        .catch(e => { fail("Failed to load: " + e.message); });
+      return {};
+    };
+  }
+</script>
+<script id="bbr2-startup-check">
+(() => {
+
+  const wasm = globalThis.WebAssembly;
+  if (typeof wasm?.Suspending !== "function" || typeof wasm?.promising !== "function") {
+    fail("This build needs a browser with WebAssembly JSPI. Open it in up-to-date Chrome or Edge.");
+    return;
+  }
+  const js = document.createElement("script");
+  js.src = "game.js?v=bbr2-visual-1";
+  js.onerror = () => { fail("Could not download the game engine. Reload to try again."); };
+  Module.onAbort = reason => fail("The game stopped: " + reason);
+  const previous = Module.onExit;
+  Module.onExit = code => {
+    if (previous) previous(code);
+    if (code) { fail("The game stopped unexpectedly. Reload to try again."); }
+  };
+  document.body.append(js);
+})();
+</script>
+</body>
+</html>
